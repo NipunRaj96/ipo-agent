@@ -2,7 +2,9 @@
 - GMP table -> data/gmp_log.csv
 - subscription by investor type, anchor flag, P/E -> data/sub_log.csv
 """
+import html as htmllib
 import io
+import json
 import re
 import urllib.request
 from datetime import datetime, timezone
@@ -15,7 +17,7 @@ GMP_URL = "https://www.investorgain.com/report/ipo-gmp-live/331/"
 SUB_URL = "https://www.investorgain.com/report/ipo-subscription-live/333/"
 UA = "Mozilla/5.0 (Macintosh) ipo-agent personal research"
 GMP_NAME = re.compile(r"^(?P<name>.*?)\s+(?P<segment>IPO|BSE SME|NSE SME)(?P<status>[A-Z])")  # a label may follow, e.g. "L@94.00 (0%)"
-SUB_NAME = re.compile(r"^(?P<name>.*?)\s*(?P<segment>IPO|BSE SME|NSE SME)GMP:")
+SUB_NAME = re.compile(r"^(?P<name>.*?)\s*(?P<segment>IPO|BSE SME|NSE SME)(?=GMP:|[A-Z]\b)")  # "GMP:" text dropped on 17 Dec 2026
 NUM = re.compile(r"-?[\d,]+(?:\.\d+)?")
 
 
@@ -33,23 +35,44 @@ def cf_decode(hexstr):
     return "".join(chr(int(hexstr[i:i + 2], 16) ^ key) for i in range(2, len(hexstr), 2))
 
 
-def read_table(url):
+# the page's embedded row data; the visible GMP column was removed on 17 Dec 2026
+GMP_DATA = re.compile(r'~gmp_percent_calc\\":\\"(-?[\d.]*)\\",\\"~ipo_name\\":\\"(.*?)\\"')
+
+
+def get(url):
     html = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=30).read().decode()
-    html = CF_EMAIL.sub(lambda m: cf_decode(m.group(2)), html)
+    return CF_EMAIL.sub(lambda m: cf_decode(m.group(2)), html)
+
+
+def read_table(html):
     t = pd.read_html(io.StringIO(html), attrs={"id": "reportTable"})[0].dropna(how="all")
     t.columns = [c.replace("▲▼", "").strip() for c in t.columns]
     return t
 
 
+def gmp_pct_by_name(html):
+    return {htmllib.unescape(json.loads(f'"{name}"')): float(pct) if pct else None
+            for pct, name in GMP_DATA.findall(html)}
+
+
 def fetch_gmp(ts):
-    t = read_table(GMP_URL)
+    html = get(GMP_URL)
+    t = read_table(html)
     parts = t["Name"].str.extract(GMP_NAME)
-    pct = t["GMP"].str.extract(r"\((-?[\d.]+)%\)")[0].astype(float)
+    price = t["Price (₹)"].map(lambda s: num(s, last=True))
+    if "GMP" in t:
+        pct = t["GMP"].str.extract(r"\((-?[\d.]+)%\)")[0].astype(float)
+        gmp_rs = t["GMP"].map(num)
+    else:
+        pct = parts["name"].map(gmp_pct_by_name(html)).astype(float)
+        if parts["name"].notna().any() and pct.isna().all():
+            raise SystemExit("GMP data not found: the site layout may have changed")
+        gmp_rs = (pct * price / 100).round(2)
     return pd.DataFrame({
         "scraped_at": ts,
         "name": parts["name"], "segment": parts["segment"], "status": parts["status"],
-        "gmp_rs": t["GMP"].map(num), "gmp_pct": pct,
-        "sub_x": t["Sub"].map(num), "price": t["Price (₹)"].map(lambda s: num(s, last=True)),
+        "gmp_rs": gmp_rs, "gmp_pct": pct,
+        "sub_x": t["Sub"].map(num), "price": price,
         "size_cr": t["IPO Size"].map(num), "lot": t["Lot"].map(num),
         "open": t["Open"].str.split(" GMP").str[0], "close": t["Close"].str.split(" GMP").str[0],
         "listing": t["Listing"].str.split(" GMP").str[0],
@@ -58,7 +81,7 @@ def fetch_gmp(ts):
 
 
 def fetch_subscription(ts):
-    t = read_table(SUB_URL)
+    t = read_table(get(SUB_URL))
     parts = t["Name"].str.extract(SUB_NAME)
     total = t["Total"].astype(str).str.extract(r"^\s*(?P<total_x>[\d.]+)\s*(?P<sub_updated>.*)$")
     return pd.DataFrame({
