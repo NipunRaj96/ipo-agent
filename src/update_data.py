@@ -36,6 +36,8 @@ def refresh_outcomes():
                              "(the site layout may have changed)")
         if new.empty:
             continue
+        saved = kept.set_index(kept.name.map(key)).gmp_rs.to_dict()
+        new["gmp_rs"] = new.gmp_rs.fillna(new.name.map(key).map(saved))  # keep GMP saved before the site dropped it
         new["gmp_pct"] = new.gmp_rs / new.issue_price * 100
         out = pd.concat([out[out.listing_date.dt.year != year], new])
     out.sort_values("listing_date").to_csv(DATA / "ipos.csv", index=False)

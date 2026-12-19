@@ -44,7 +44,7 @@ def parse_html(html):
         "listing_date": pd.to_datetime(t["Listing Dt"], format="%d-%b-%y", errors="coerce"),
         "size_cr": t["Size"].map(first_num),
         "sub_x": t["Sub"].map(first_num),
-        "gmp_rs": t["GMP"].map(first_num),
+        "gmp_rs": t["GMP"].map(first_num) if "GMP" in t else None,  # column dropped on 17 Dec 2026; unused by the model
         "issue_price": t["Price"].map(first_num),
         "gain_open_pct": t["Listing Price"].map(pct_in_parens),
         "gain_close_pct": t["Listing Day Close"].map(pct_in_parens),
